@@ -1,9 +1,10 @@
 # keepalive
 
-## VPS keep-alive heartbeat utility
+## VPS Keep-Alive Heartbeat Utility (v1.0.0)
 
-**keepalive** generates periodic, measurable local system activity to reduce the
-likelihood of an otherwise idle VPS being suspended by its hosting provider.
+**keepalive** is a production-grade, fully functional Linux utility that
+periodically generates measurable local system activity to reduce the likelihood
+of an otherwise idle VPS being suspended by its hosting provider.
 
 ### ⚠️ Important Disclaimer
 
