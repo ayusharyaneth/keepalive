@@ -1,0 +1,722 @@
+#!/usr/bin/env bash
+# keepalive — keepalive management CLI
+#
+# Provides commands: start, stop, restart, status, logs, attach, detach,
+# workload, install, uninstall, version, help.
+#
+# All commands are idempotent and have predictable exit codes.
+#
+# Environment variables (KEEPALIVE_ prefix):
+#   KEEPALIVE_INTERVAL      - seconds per window (default: 600)
+#   KEEPALIVE_BEATS         - beats per window (default: 1)
+#   KEEPALIVE_CMD           - command per beat (default: workload)
+#   KEEPALIVE_WORKLOAD_MB   - megabytes per workload burst (default: 16)
+#   KEEPALIVE_WORKLOAD_SECS - minimum seconds per workload burst (default: 3)
+#   KEEPALIVE_PING_URL      - optional HTTP(S) URL per beat
+#   KEEPALIVE_PING_GATEWAY  - ping default gateway (default: 0)
+#   KEEPALIVE_SESSION       - tmux session name (default: keepalive)
+#   KEEPALIVE_BIN_DIR       - directory for companion scripts (default: ~/.local/bin)
+#   KEEPALIVE_STATE_DIR     - directory for logs and temp files (default: ~/.local/state/keepalive)
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SCRIPT_DIR=""
+BIN_DIR="${KEEPALIVE_BIN_DIR:-${HOME:-/tmp}/.local/bin}"
+STATE_DIR="${KEEPALIVE_STATE_DIR:-${HOME:-/tmp}/.local/state/keepalive}"
+HEARTBEAT_SCRIPT="${BIN_DIR}/keepalive-heartbeat"
+WORKLOAD_SCRIPT="${BIN_DIR}/keepalive-workload"
+LOG_FILE="${STATE_DIR}/heartbeat.log"
+TMUX_SESSION="${KEEPALIVE_SESSION:-keepalive}"
+
+# Version information
+KEEPALIVE_VERSION="1.0.0"
+
+# Get the operating system and architecture for packaging info
+get_os() { uname -s 2>/dev/null || echo "unknown"; }
+get_arch() { uname -m 2>/dev/null || echo "unknown"; }
+
+# Ensure state directory exists
+ensure_state_dir() {
+  mkdir -p "$STATE_DIR" 2>/dev/null
+  if [ ! -w "$STATE_DIR" ]; then
+    printf 'keepalive: state directory is not writable: %s\n' "$STATE_DIR" >&2
+    return 1
+  fi
+  return 0
+}
+
+# Ensure log file exists and is writable
+ensure_log_file() {
+  if [ -e "$LOG_FILE" ]; then
+    if [ ! -w "$LOG_FILE" ]; then
+      printf 'keepalive: log file is not writable: %s\n' "$LOG_FILE" >&2
+      return 1
+    fi
+  else
+    touch "$LOG_FILE" 2>/dev/null
+    if [ ! -w "$LOG_FILE" ]; then
+      printf 'keepalive: cannot create log file: %s\n' "$LOG_FILE" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Check if tmux is available
+check_tmux() {
+  if ! command -v tmux >/dev/null 2>&1; then
+    printf 'keepalive: tmux is required but was not found in your PATH\n' >&2
+    printf 'Install tmux: sudo apt install tmux (Debian/Ubuntu) or see https://tmux.github.io\n' >&2
+    return 1
+  fi
+  return 0
+}
+
+# Check if we are running system-wide (scripts in /usr/bin) or per-user (scripts in ~/.local/bin)
+is_system_installed() {
+  if [ -x "/usr/bin/keepalive-heartbeat" ]; then
+    return 0
+  fi
+  return 1
+}
+
+is_user_installed() {
+  if [ -x "$HEARTBEAT_SCRIPT" ]; then
+    return 0
+  fi
+  return 1
+}
+
+# Check for existing tmux session - valid, stale, or none
+tmux_session_state() {
+  if ! check_tmux; then
+    echo "tmux_unavailable"
+    return 0
+  fi
+
+  # Check for existing session
+  if tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    # Session exists - check if the heartbeat process is still alive
+    local pid_file="${STATE_DIR}/tmux-${TMUX_SESSION}.pid"
+    if [ -f "$pid_file" ]; then
+      local saved_pid="$(cat "$pid_file" 2>/dev/null)"
+      if [ -n "$saved_pid" ] && kill -0 "$saved_pid" 2>/dev/null; then
+        # Process is still alive
+        echo "tmux_alive"
+        return 0
+      fi
+    fi
+    # Session exists but process is dead - stale
+    echo "tmux_stale"
+    return 0
+  fi
+
+  # No session
+  echo "tmux_none"
+  return 0
+}
+
+# Start the heartbeat
+cmd_start() {
+  # Check dependencies
+  if ! check_tmux; then
+    return 1
+  fi
+
+  # Validate configuration
+  # We validate here so errors are caught before tmux operations
+  local interval beats
+  interval="${KEEPALIVE_INTERVAL:-600}"
+  beats="${KEEPALIVE_BEATS:-1}"
+
+  # Validate interval
+  case "$interval" in
+    ''|*[!0-9]*)
+      printf 'keepalive: KEEPALIVE_INTERVAL must be a positive integer (got %q)\n' "$interval" >&2
+      return 1
+      ;;
+  esac
+  if [ "$interval" -lt 1 ] 2>/dev/null; then
+    printf 'keepalive: KEEPALIVE_INTERVAL must be at least 1 second\n' >&2
+    return 1
+  fi
+
+  # Validate beats
+  case "$beats" in
+    ''|*[!0-9]*)
+      printf 'keepalive: KEEPALIVE_BEATS must be a positive integer (got %q)\n' "$beats" >&2
+      return 1
+      ;;
+  esac
+  if [ "$beats" -lt 1 ] 2>/dev/null; then
+    printf 'keepalive: KEEPALIVE_BEATS must be at least 1\n' >&2
+    return 1
+  fi
+
+  # Check for existing session
+  local session_state
+  session_state="$(tmux_session_state)"
+
+  if [ "$session_state" = "tmux_alive" ]; then
+    printf 'keepalive: a keepalive heartbeat is already running in tmux session "%s"\n' "$TMUX_SESSION"
+    printf 'Use "keepalive status" to check, or "keepalive stop" to stop it first.\n' >&2
+    return 1
+  fi
+
+  if [ "$session_state" = "tmux_stale" ]; then
+    printf 'keepalive: Found stale tmux session "%s" with dead process. Replacing.\n' "$TMUX_SESSION"
+    # Clean up stale session
+    tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+  fi
+
+  # Ensure scripts exist in the correct bin directory
+  ensure_state_dir || return 1
+  ensure_log_file || return 1
+
+  # Resolve companion script paths based on installation type
+  if is_system_installed; then
+    HEARTBEAT_SCRIPT="/usr/bin/keepalive-heartbeat"
+    WORKLOAD_SCRIPT="/usr/bin/keepalive-workload"
+  elif is_user_installed; then
+    HEARTBEAT_SCRIPT="${BIN_DIR}/keepalive-heartbeat"
+    WORKLOAD_SCRIPT="${BIN_DIR}/keepalive-workload"
+  else
+    printf 'keepalive: no heartbeat script found. Run "keepalive install" first.\n' >&2
+    return 1
+  fi
+
+  # Verify scripts exist
+  if [ ! -x "$HEARTBEAT_SCRIPT" ]; then
+    printf 'keepalive: heartbeat script not found or not executable: %s\n' "$HEARTBEAT_SCRIPT" >&2
+    printf 'Run "keepalive install" to install the scripts.\n' >&2
+    return 1
+  fi
+
+  if [ ! -x "$WORKLOAD_SCRIPT" ]; then
+    printf 'keepalive: workload script not found or not executable: %s\n' "$WORKLOAD_SCRIPT" >&2
+    printf 'Run "keepalive install" to install the scripts.\n' >&2
+    return 1
+  fi
+
+  # Start detached tmux session with heartbeat
+  # Export all keepalive variables into the tmux environment
+  tmux new-session -d -s "$TMUX_SESSION" \
+    "KEEPALIVE_INTERVAL=${KEEPALIVE_INTERVAL:-600} KEEPALIVE_BEATS=${KEEPALIVE_BEATS:-1} \
+     KEEPALIVE_CMD=${KEEPALIVE_CMD:-workload} KEEPALIVE_WORKLOAD_MB=${KEEPALIVE_WORKLOAD_MB:-16} \
+     KEEPALIVE_WORKLOAD_SECONDS=${KEEPALIVE_WORKLOAD_SECONDS:-3} \
+     KEEPALIVE_PING_URL=${KEEPALIVE_PING_URL:-} KEEPALIVE_PING_GATEWAY=${KEEPALIVE_PING_GATEWAY:-0} \
+     KEEPALIVE_SESSION=${KEEPALIVE_SESSION} KEEPALIVE_BIN_DIR=${BIN_DIR} \
+     KEEPALIVE_STATE_DIR=${STATE_DIR} \
+     ${BIN_DIR}/keepalive-heartbeat"
+
+  if [ $? -ne 0 ]; then
+    printf 'keepalive: failed to create tmux session\n' >&2
+    return 1
+  fi
+
+  # Save the PID of the heartbeat process
+  local pid_file="${STATE_DIR}/tmux-${TMUX_SESSION}.pid"
+  # Wait a moment for the process to start, then get its PID
+  sleep 0.5
+  local heartbeat_pid
+  heartbeat_pid="$(tmux list-panes -t "$TMUX_SESSION" -F '#{pane_pid}' 2>/dev/null | head -1)"
+  # Actually, let's use a different approach - get the session PID
+  if [ -n "$heartbeat_pid" ]; then
+    echo "$heartbeat_pid" > "$pid_file"
+  fi
+
+  # Also save the tmux session PID
+  local tmux_pid
+  tmux_pid="$(tmux display-message -p '#{session_pid}' -t "$TMUX_SESSION" 2>/dev/null)"
+  if [ -n "$tmux_pid" ]; then
+    echo "$tmux_pid" > "${STATE_DIR}/tmux-${TMUX_SESSION}.session_pid" 2>/dev/null || true
+  fi
+
+  printf 'keepalive: heartbeat started in tmux session "%s"\n' "$TMUX_SESSION"
+  printf 'Use "keepalive attach" to watch, "keepalive detach" to detach, "keepalive status" to check.\n'
+}
+
+# Stop the heartbeat
+cmd_stop() {
+  if ! check_tmux; then
+    return 1
+  fi
+
+  local session_state
+  session_state="$(tmux_session_state)"
+
+  if [ "$session_state" = "tmux_none" ] || [ "$session_state" = "tmux_unavailable" ]; then
+    printf 'keepalive: no keepalive tmux session found (already stopped?)\n'
+    return 0
+  fi
+
+  if [ "$session_state" = "tmux_stale" ]; then
+    # Kill the stale session
+    tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+    printf 'keepalive: killed stale tmux session "%s"\n' "$TMUX_SESSION"
+    return 0
+  fi
+
+  if [ "$session_state" = "tmux_alive" ]; then
+    # Send stop signal to the heartbeat process inside tmux
+    # Just kill the session
+    tmux kill-session -t "$TMUX_SESSION" 2>/dev/null || true
+    printf 'keepalive: stopped keepalive heartbeat (tmux session "%s" killed)\n' "$TMUX_SESSION"
+    return 0
+  fi
+
+  printf 'keepalive: unexpected session state: %s\n' "$session_state" >&2
+  return 1
+}
+
+# Restart the heartbeat
+cmd_restart() {
+  cmd_stop
+  # Small delay to ensure the old session is fully cleaned up
+  sleep 0.5
+  cmd_start
+}
+
+# Show status
+cmd_status() {
+  local session_state
+  session_state="$(tmux_session_state)"
+
+  if [ "$session_state" = "tmux_unavailable" ]; then
+    printf 'keepalive: tmux is not available\n'
+    return 1
+  fi
+
+  if [ "$session_state" = "tmux_none" ]; then
+    printf 'keepalive: no keepalive tmux session found\n'
+    printf 'Use "keepalive start" to start one.\n'
+    return 0
+  fi
+
+  if [ "$session_state" = "tmux_stale" ]; then
+    printf 'keepalive: tmux session "%s" exists but the heartbeat process is not running\n' "$TMUX_SESSION"
+    printf 'Use "keepalive restart" to replace the stale session.\n'
+    return 1
+  fi
+
+  if [ "$session_state" = "tmux_alive" ]; then
+    # Session is alive - report detailed status
+    printf 'keepalive: tmux session "%s" is running\n' "$TMUX_SESSION"
+
+    # Report heartbeat process state
+    local pid_file="${STATE_DIR}/tmux-${TMUX_SESSION}.pid"
+    if [ -f "$pid_file" ]; then
+      local saved_pid="$(cat "$pid_file" 2>/dev/null)"
+      if [ -n "$saved_pid" ] && kill -0 "$saved_pid" 2>/dev/null; then
+        printf 'keepalive: heartbeat process is alive (PID: %s)\n' "$saved_pid"
+      else
+        printf 'keepalive: heartbeat process is NOT alive (stale PID file)\n'
+      fi
+    else
+      printf 'keepalive: no PID file found\n'
+    fi
+
+    # Report last logged heartbeat
+    if [ -f "$LOG_FILE" ]; then
+      local last_heartbeat
+      last_heartbeat="$(tail -1 "$LOG_FILE" 2>/dev/null)"
+      if [ -n "$last_heartbeat" ]; then
+        printf 'keepalive: last log entry: %s\n' "$last_heartbeat"
+      fi
+    else
+      printf 'keepalive: no log file found\n'
+    fi
+
+    # Report configured interval
+    local interval
+    interval="${KEEPALIVE_INTERVAL:-600}"
+    printf 'keepalive: configured interval: %ds\n' "$interval"
+
+    # Report number of beats
+    local beats
+    beats="${KEEPALIVE_BEATS:-1}"
+    printf 'keepalive: beats per interval: %d\n' "$beats"
+
+    # Report current execution mode
+    if [ -x "$HEARTBEAT_SCRIPT" ]; then
+      local cmd_name
+      cmd_name="$(basename "$HEARTBEAT_SCRIPT")"
+      printf 'keepalive: execution mode: %s\n' "$cmd_name"
+    else
+      printf 'keepalive: execution mode: unknown (script not found)\n'
+    fi
+
+    # Important disclaimer
+    printf '\n'
+    printf 'NOTE: A running local process does not prove that your provider\n'
+    printf 'has prevented suspension. Provider-side monitoring and suspension\n'
+    printf 'decisions remain outside this tool\'s control.\n'
+    return 0
+  fi
+
+  return 1
+}
+
+# Show logs
+cmd_logs() {
+  local follow=false
+  local line_count=0
+
+  # Parse arguments
+  if [ "${1:-}" = "-f" ]; then
+    follow=true
+    shift
+  fi
+
+  # Parse custom line count if provided
+  if [ "${1:-}" -eq "${1:-}" ] 2>/dev/null && [ "${1:-}" -gt 0 ] 2>/dev/null; then
+    line_count="${1:-}"
+    shift
+  fi
+
+  # Determine which scripts are being used
+  if is_system_installed; then
+    local heartbeat_script="/usr/bin/keepalive-heartbeat"
+  elif is_user_installed; then
+    local heartbeat_script="${BIN_DIR}/keepalive-heartbeat"
+  else
+    heartbeat_script=""
+  fi
+
+  if [ -z "$heartbeat_script" ] || [ ! -f "$LOG_FILE" ]; then
+    if [ -f "$LOG_FILE" ]; then
+      # Show log file contents
+      if [ "$follow" = true ]; then
+        tail -f "$LOG_FILE" 2>/dev/null || printf 'keepalive: no more log output\n' >&2
+      else
+        # Print custom line count or default recent lines
+        if [ "$line_count" -gt 0 ] 2>/dev/null; then
+          tail -n "$line_count" "$LOG_FILE" 2>/dev/null || printf 'keepalive: log file is empty\n' >&2
+        else
+          tail -n 50 "$LOG_FILE" 2>/dev/null || printf 'keepalive: log file is empty\n' >&2
+        fi
+      fi
+    else
+      printf 'keepalive: no log file found at %s\n' "$LOG_FILE" >&2
+    fi
+    return 0
+  fi
+
+  if [ "$follow" = true ]; then
+    # Follow mode - tail the log file
+    tail -f "$LOG_FILE" 2>/dev/null || printf 'keepalive: no more log output\n' >&2
+  else
+    # Print custom line count or default recent lines
+    if [ "$line_count" -gt 0 ] 2>/dev/null; then
+      tail -n "$line_count" "$LOG_FILE" 2>/dev/null || printf 'keepalive: no log entries available\n' >&2
+    else
+      tail -n 50 "$LOG_FILE" 2>/dev/null || printf 'keepalive: no log entries available\n' >&2
+    fi
+  fi
+}
+
+# Attach to tmux session
+cmd_attach() {
+  if ! check_tmux; then
+    return 1
+  fi
+
+  if ! tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
+    printf 'keepalive: no tmux session "%s" found. Use "keepalive start" first.\n' "$TMUX_SESSION" >&2
+    return 1
+  fi
+
+  # Attach to the tmux session - user can detach with Ctrl-b d
+  tmux attach-session -t "$TMUX_SESSION"
+}
+
+# Detach from tmux session (detach other clients, keep session running)
+cmd_detach() {
+  if ! check_tmux; then
+    return 1
+  fi
+
+  # Detach any attached clients from the session
+  tmux detach-client -t "$TMUX_SESSION" 2>/dev/null || true
+  printf 'keepalive: detached from tmux session "%s"\n' "$TMUX_SESSION"
+}
+
+# Execute one workload for diagnostics
+cmd_workload() {
+  # Ensure state directory and log file exist
+  ensure_state_dir || return 1
+  ensure_log_file || return 1
+
+  # Resolve workload script path
+  if [ -x "/usr/bin/keepalive-workload" ]; then
+    local workload_script="/usr/bin/keepalive-workload"
+  elif [ -x "${BIN_DIR}/keepalive-workload" ]; then
+    local workload_script="${BIN_DIR}/keepalive-workload"
+  else
+    printf 'keepalive: workload script not found. Run "keepalive install" first.\n' >&2
+    return 1
+  fi
+
+  # Run the workload with the configured parameters
+  KEEPALIVE_WORKLOAD_MB="${KEEPALIVE_WORKLOAD_MB:-16}" \
+  KEEPALIVE_WORKLOAD_SECONDS="${KEEPALIVE_WORKLOAD_SECONDS:-3}" \
+    "$workload_script"
+}
+
+# Install the keepalive system
+cmd_install() {
+  local repo="https://raw.githubusercontent.com/ayusharyaneth/keepalive/main"
+  local branch="main"
+  local start=false
+
+  # Parse flags
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo)
+        repo="$2"
+        shift 2
+        ;;
+      --branch)
+        branch="$2"
+        shift 2
+        ;;
+      --start)
+        start=true
+        shift
+        ;;
+      --help|-h)
+        printf 'keepalive install [--repo REPO] [--branch BRANCH] [--start]\n'
+        printf 'Install keepalive scripts and optionally start the heartbeat.\n'
+        return 0
+        ;;
+      *)
+        printf 'keepalive: unknown flag: %s\n' "$1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  printf 'keepalive: installing keepalive management CLI and companion scripts\n'
+
+  # Create directories
+  mkdir -p "$BIN_DIR" 2>/dev/null || {
+    printf 'keepalive: cannot create bin directory: %s\n' "$BIN_DIR" >&2
+    return 1
+  }
+  mkdir -p "$STATE_DIR" 2>/dev/null || {
+    printf 'keepalive: cannot create state directory: %s\n' "$STATE_DIR" >&2
+    return 1
+  }
+
+  # Download heartbeat script
+  local heartbeat_url="${repo}/keepalive-heartbeat"
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL "${heartbeat_url}" -o "${BIN_DIR}/keepalive-heartbeat" 2>/dev/null; then
+      printf 'keepalive: downloaded keepalive-heartbeat\n'
+    else
+      printf 'keepalive: failed to download keepalive-heartbeat from %s\n' "$heartbeat_url" >&2
+      return 1
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if wget -q "${heartbeat_url}" -O "${BIN_DIR}/keepalive-heartbeat" 2>/dev/null; then
+      printf 'keepalive: downloaded keepalive-heartbeat\n'
+    else
+      printf 'keepalive: failed to download keepalive-heartbeat from %s\n' "$heartbeat_url" >&2
+      return 1
+    fi
+  else
+    printf 'keepalive: neither curl nor wget is available for downloads\n' >&2
+    printf 'Please install curl or wget, or run ./install.sh locally\n' >&2
+    return 1
+  fi
+
+  chmod +x "${BIN_DIR}/keepalive-heartbeat" 2>/dev/null || {
+    printf 'keepalive: failed to set executable permission on keepalive-heartbeat\n' >&2
+  }
+
+  # Download workload script
+  local workload_url="${repo}/keepalive-workload"
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL "${workload_url}" -o "${BIN_DIR}/keepalive-workload" 2>/dev/null; then
+      printf 'keepalive: downloaded keepalive-workload\n'
+    else
+      printf 'keepalive: failed to download keepalive-workload from %s\n' "$workload_url" >&2
+      return 1
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if wget -q "${workload_url}" -O "${BIN_DIR}/keepalive-workload" 2>/dev/null; then
+      printf 'keepalive: downloaded keepalive-workload\n'
+    else
+      printf 'keepalive: failed to download keepalive-workload from %s\n' "$workload_url" >&2
+      return 1
+    fi
+  else
+    printf 'keepalive: neither curl nor wget is available for downloads\n' >&2
+    printf 'Please install curl or wget, or run ./install.sh locally\n' >&2
+    return 1
+  fi
+
+  chmod +x "${BIN_DIR}/keepalive-workload" 2>/dev/null || {
+    printf 'keepalive: failed to set executable permission on keepalive-workload\n' >&2
+  }
+
+  # Create initial log file
+  touch "${STATE_DIR}/heartbeat.log" 2>/dev/null || {
+    printf 'keepalive: cannot create log file\n' >&2
+    return 1
+  }
+
+  printf 'keepalive: installation complete\n'
+  printf '  Bin directory: %s\n' "$BIN_DIR"
+  printf '  State directory: %s\n' "$STATE_DIR"
+  printf '  Log file: %s\n' "$LOG_FILE"
+  printf '\n'
+  printf 'To start the heartbeat:\n'
+  printf '  keepalive start\n'
+  printf '\n'
+  printf 'Configuration environment variables (KEEPALIVE_ prefix):\n'
+  printf '  KEEPALIVE_INTERVAL        - seconds per window (default: 600)\n'
+  printf '  KEEPALIVE_BEATS           - beats per window (default: 1)\n'
+  printf '  KEEPALIVE_CMD             - command per beat (default: workload)\n'
+  printf '  KEEPALIVE_WORKLOAD_MB     - megabytes per burst (default: 16)\n'
+  printf '  KEEPALIVE_WORKLOAD_SECONDS - minimum seconds per burst (default: 3)\n'
+  printf '  KEEPALIVE_PING_URL        - optional HTTP(S) URL per beat\n'
+  printf '  KEEPALIVE_PING_GATEWAY    - ping default gateway (default: 0)\n'
+  printf '  KEEPALIVE_SESSION         - tmux session name (default: keepalive)\n'
+  printf '\n'
+  if [ "$start" = true ]; then
+    printf 'Starting heartbeat...\n'
+    keepalive start
+  fi
+}
+
+# Uninstall the keepalive system
+cmd_uninstall() {
+  local purge=false
+
+  # Parse flags
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --purge|-p)
+        purge=true
+        shift
+        ;;
+      --help|-h)
+        printf 'keepalive uninstall [--purge|-p]\n'
+        printf 'Uninstall keepalive scripts.\n'
+        printf '  --purge/-p  also remove state data and logs\n'
+        return 0
+        ;;
+      *)
+        printf 'keepalive: unknown flag: %s\n' "$1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  # Stop the heartbeat first
+  cmd_stop
+
+  # Remove scripts from user bin dir
+  if [ -f "${BIN_DIR}/keepalive-heartbeat" ]; then
+    rm -f "${BIN_DIR}/keepalive-heartbeat"
+    printf 'keepalive: removed %s\n' "${BIN_DIR}/keepalive-heartbeat"
+  fi
+
+  if [ -f "${BIN_DIR}/keepalive-workload" ]; then
+    rm -f "${BIN_DIR}/keepalive-workload"
+    printf 'keepalive: removed %s\n' "${BIN_DIR}/keepalive-workload"
+  fi
+
+  # Remove scripts from system bin dir
+  if [ -f "/usr/bin/keepalive-heartbeat" ]; then
+    rm -f "/usr/bin/keepalive-heartbeat"
+    printf 'keepalive: removed /usr/bin/keepalive-heartbeat\n'
+  fi
+
+  if [ -f "/usr/bin/keepalive-workload" ]; then
+    rm -f "/usr/bin/keepalive-workload"
+    printf 'keepalive: removed /usr/bin/keepalive-workload\n'
+  fi
+
+  # Purge state data if requested
+  if [ "$purge" = true ]; then
+    if [ -d "$STATE_DIR" ]; then
+      rm -rf "$STATE_DIR"
+      printf 'keepalive: removed state directory %s\n' "$STATE_DIR"
+    fi
+  else
+    # Otherwise, just preserve logs but clean up tmux artifacts
+    if [ -d "$STATE_DIR" ]; then
+      rm -f "${STATE_DIR}/tmux-${TMUX_SESSION}.pid" 2>/dev/null || true
+      rm -f "${STATE_DIR}/tmux-${TMUX_SESSION}.session_pid" 2>/dev/null || true
+    fi
+  fi
+
+  printf 'keepalive: uninstallation complete\n'
+  printf 'Logs and state data %s preserved.\n' "$([ "$purge" = true ] && echo "removed" || echo "kept")"
+}
+
+# Show version
+cmd_version() {
+  printf 'keepalive version %s\n' "$KEEPALIVE_VERSION"
+}
+
+# Show help
+cmd_help() {
+  printf 'keepalive - VPS keep-alive heartbeat utility\n'
+  printf '\n'
+  printf 'Usage: keepalive <command> [options]\n'
+  printf '\n'
+  printf 'Commands:\n'
+  printf '  start              Start the heartbeat (immediate beat + scheduled beats)\n'
+  printf '  stop               Stop the heartbeat\n'
+  printf '  restart            Restart the heartbeat (stop + start)\n'
+  printf '  status             Show heartbeat status\n'
+  printf '  logs               Show recent heartbeat logs\n'
+  printf '  logs -f            Follow heartbeat logs in real-time\n'
+  printf '  logs <N>           Show last N log lines\n'
+  printf '  attach             Attach to the tmux session\n'
+  printf '  detach             Detach from the tmux session\n'
+  printf '  workload           Run one workload burst immediately (for diagnostics)\n'
+  printf '  install            Install keepalive scripts to ~/.local/bin/\n'
+  printf '  uninstall          Uninstall keepalive scripts\n'
+  printf '  uninstall --purge  Also remove state data and logs\n'
+  printf '  version            Show keepalive version\n'
+  printf '  help               Show this help message\n'
+  printf '\n'
+  printf 'Environment variables (KEEPALIVE_ prefix):\n'
+  printf '  KEEPALIVE_INTERVAL        - seconds per window (default: 600)\n'
+  printf '  KEEPALIVE_BEATS           - beats per window (default: 1)\n'
+  printf '  KEEPALIVE_CMD             - command per beat (default: workload)\n'
+  printf '  KEEPALIVE_WORKLOAD_MB     - megabytes per burst (default: 16)\n'
+  printf '  KEEPALIVE_WORKLOAD_SECONDS - minimum seconds per burst (default: 3)\n'
+  printf '  KEEPALIVE_PING_URL        - optional HTTP(S) URL per beat\n'
+  printf '  KEEPALIVE_PING_GATEWAY    - ping default gateway (default: 0)\n'
+  printf '  KEEPALIVE_SESSION         - tmux session name (default: keepalive)\n'
+  printf '  KEEPALIVE_BIN_DIR         - bin directory (default: ~/.local/bin)\n'
+  printf '  KEEPALIVE_STATE_DIR       - state directory (default: ~/.local/state/keepalive)\n'
+}
+
+# Main dispatch
+main() {
+  local command="${1:-help}"
+
+  case "$command" in
+    start)       cmd_start ;;
+    stop)        cmd_stop ;;
+    restart)     cmd_restart ;;
+    status)      cmd_status ;;
+    logs)        cmd_logs "${@:2}" ;;
+    attach)      cmd_attach ;;
+    detach)      cmd_detach ;;
+    workload)    cmd_workload ;;
+    install)     cmd_install "${@:2}" ;;
+    uninstall)   cmd_uninstall "${@:2}" ;;
+    version)     cmd_version ;;
+    help|*)      cmd_help ;;
+  esac
+}
+
+# Run main, passing all arguments
+main "$@"

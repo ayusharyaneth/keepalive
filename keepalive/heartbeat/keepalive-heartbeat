@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# keepalive-heartbeat — keepalive heartbeat engine
+#
+# Runs a beat immediately at startup and then once every
+# KEEPALIVE_INTERVAL seconds (default: 600 = 10 minutes), optionally
+# split into KEEPALIVE_BEATS evenly spaced sub-beats. The default beat is
+# keepalive-workload, which produces real CPU + disk activity; set
+# KEEPALIVE_CMD=uptime if you only want a harmless no-op command.
+#
+# All events are appended to ~/.local/state/keepalive/heartbeat.log with
+# timestamps in Indian Standard Time (Asia/Kolkata, UTC+05:30).
+#
+# The default interval is deliberately half of the common 20-minute idle
+# timeout. A beat that fires exactly at the 20-minute mark is already too
+# late: many providers decide to suspend at that point. Beating every
+# 10 minutes leaves room for scheduling jitter.
+#
+# Optional network activity (for providers that watch the virtual NIC rather
+# than CPU/disk):
+#   KEEPALIVE_PING_URL=https://example.com/   one HTTP(S) request per beat
+#   KEEPALIVE_PING_GATEWAY=1                  ping the default gateway
+#
+# NOTE: this only generates activity *inside the VPS*. Whether that prevents
+# suspension depends entirely on your provider's activity-detection policy.
+# See the README ("What this tool can and cannot do") before relying on it.
+#
+# set -e is deliberately NOT used: the whole point is to keep running even
+# when the heartbeat command itself fails. Only unbound variables are fatal.
+set -u
+
+INTERVAL="${KEEPALIVE_INTERVAL:-600}"
+BEATS="${KEEPALIVE_BEATS:-1}"
+HEARTBEAT_CMD="${KEEPALIVE_CMD:-workload}"
+
+# If the user selected the vmstat command, default the interval to 20 minutes
+# (1200 seconds) because vmstat is typically used for lighter, less‑frequent checks.
+case "$HEARTBEAT_CMD" in
+  *vmstat*) if [ -z "${KEEPALIVE_INTERVAL:-}" ]; then INTERVAL=1200; fi ;;
+esac
+STATE_DIR="${KEEPALIVE_STATE_DIR:-${HOME:-/tmp}/.local/state/keepalive}"
+LOG_FILE="${STATE_DIR}/heartbeat.log"
+PING_URL="${KEEPALIVE_PING_URL:-}"
+PING_GATEWAY="${KEEPALIVE_PING_GATEWAY:-0}"
+
+# Validate INTERVAL early: a bad value must stop the loop, not silently spin.
+case "$INTERVAL" in
+  ''|*[!0-9]*)
+    printf 'keepalive: KEEPALIVE_INTERVAL must be a positive integer (got %q)\n' "$INTERVAL" >&2
+    exit 1
+    ;;
+esac
+if [ "$INTERVAL" -lt 1 ]; then
+  printf 'keepalive: KEEPALIVE_INTERVAL must be at least 1 second\n' >&2
+  exit 1
+fi
+
+# BEATS divides one interval into evenly spaced beats. INTERVAL=1800 with
+# BEATS=5 means one beat every 6 minutes (five beats per 30-minute window).
+case "$BEATS" in
+  ''|*[!0-9]*)
+    printf 'keepalive: KEEPALIVE_BEATS must be a positive integer (got %q)\n' "$BEATS" >&2
+    exit 1
+    ;;
+esac
+if [ "$BEATS" -lt 1 ]; then
+  printf 'keepalive: KEEPALIVE_BEATS must be at least 1\n' >&2
+  exit 1
+fi
+STEP=$(( INTERVAL / BEATS ))
+if [ "$STEP" -lt 1 ]; then
+  STEP=1
+fi
+
+case "$PING_GATEWAY" in
+  0|1) ;;
+  *)
+    printf 'keepalive: KEEPALIVE_PING_GATEWAY must be 0 or 1 (got %q)\n' "$PING_GATEWAY" >&2
+    exit 1
+    ;;
+esac
+
+# Only HTTP(S) is accepted: this keeps the option from turning the heartbeat
+# into a generic "run any URL" facility (file://, gopher://, etc.).
+case "$PING_URL" in
+  ''|http://*|https://*) ;;
+  *)
+    printf 'keepalive: KEEPALIVE_PING_URL must start with http:// or https:// (got %q)\n' "$PING_URL" >&2
+    exit 1
+    ;;
+esac
+
+# Resolve the built-in "workload" shortcut to the script installed next to
+# this heartbeat, so the default works even when ~/.local/bin is not on PATH.
+if [ "$HEARTBEAT_CMD" = "workload" ]; then
+  SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SELF_DIR=""
+  for candidate in \
+    "${VKEEPALIVE_WORKLOAD_BIN:-}" \
+    "${SELF_DIR:+${SELF_DIR}/keepalive-workload}" \
+    "${HOME:+${HOME}/.local/bin/keepalive-workload}"
+  do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      HEARTBEAT_CMD="$candidate"
+      break
+    fi
+  done
+  if [ "$HEARTBEAT_CMD" = "workload" ]; then
+    printf 'keepalive: workload script not found. Run the installer (install.sh) or set KEEPALIVE_WORKLOAD_BIN.\n' >&2
+    exit 1
+  fi
+fi
+
+# Current time formatted for Asia/Kolkata (IST, UTC+05:30, no DST).
+# Some minimal systems lack the tzdata database and silently resolve named
+# zones to UTC/GMT, so the named zone is only trusted when `date +%z`
+# actually reports +0530. Falls back to a POSIX TZ definition (no tzdata
+# needed) and finally to UTC.
+ist_now() {
+  local ts off
+  ts="$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)" || ts=""
+  off="$(TZ=Asia/Kolkata date '+%z' 2>/dev/null)" || off=""
+  if [ "$off" = "+0530" ] && [ -n "$ts" ]; then
+    printf '%s' "$ts"
+    return 0
+  fi
+  ts="$(TZ=IST-5:30 date '+%Y-%m-%d %H:%M:%S IST' 2>/dev/null)" || ts=""
+  off="$(TZ=IST-5:30 date '+%z' 2>/dev/null)" || off=""
+  if [ "$off" = "+0530" ] && [ -n "$ts" ]; then
+    printf '%s' "$ts"
+    return 0
+  fi
+  date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || printf '%s' "unknown-time"
+}
+
+log() { # log LEVEL MESSAGE
+  printf '[%s] [%s] %s\n' "$(ist_now)" "$1" "$2" >>"$LOG_FILE"
+}
+
+on_signal() {
+  log INFO "shutdown: termination signal received, exiting cleanly"
+  exit 0
+}
+trap on_signal INT TERM HUP
+
+# The heartbeat state directory must exist and be writable before we start;
+# otherwise every log write would silently (or noisily) fail.
+if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
+  printf 'keepalive: cannot create state directory: %s\n' "$STATE_DIR" >&2
+  exit 1
+fi
+if [ ! -w "$STATE_DIR" ]; then
+  printf 'keepalive: state directory is not writable: %s\n' "$STATE_DIR" >&2
+  exit 1
+fi
+if [ -e "$LOG_FILE" ] && [ ! -w "$LOG_FILE" ]; then
+  printf 'keepalive: log file is not writable: %s\n' "$LOG_FILE" >&2
+  exit 1
+fi
+
+# Keep the append-only log from growing without bound: one rotation per
+# megabyte, keeping a single .1 backup. A year of 10-minute beats is well
+# under 1 MiB, so this only matters on very old installs.
+if [ -f "$LOG_FILE" ]; then
+  LOG_BYTES="$(wc -c <"$LOG_FILE" 2>/dev/null || printf '0')"
+  case "$LOG_BYTES" in
+    ''|*[!0-9]*) LOG_BYTES=0 ;;
+  esac
+  if [ "$LOG_BYTES" -gt 1048576 ]; then
+    mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true
+  fi
+fi
+
+# Keep command output on one bounded line, no matter what the command emits.
+trim_output() {
+  local out="$1"
+  out="${out//$'\n'/ | }"
+  out="${out//$'\r'/}"
+  printf '%s' "${out:0:300}"
+}
+
+run_beat() {
+  local out rc
+  out="$($HEARTBEAT_CMD 2>&1)"
+  rc=$?
+  out="$(trim_output "$out")"
+  if [ "$rc" -eq 0 ]; then
+    log INFO "heartbeat ok (exit 0): ${HEARTBEAT_CMD}${out:+ :: $out}"
+  else
+    # Ordinary command failures are logged and survived, never fatal.
+    log WARN "heartbeat FAILED (exit $rc): ${HEARTBEAT_CMD}${out:+ :: $out}"
+  fi
+  return 0
+}
+
+# Optional network activity for providers whose idle detection watches the
+# virtual NIC. Disabled by default; nothing is ever sent unless the operator
+# sets KEEPALIVE_PING_URL and/or KEEPALIVE_PING_GATEWAY=1.
+run_network_beat() {
+  local out rc gw
+  if [ -n "$PING_URL" ]; then
+    if command -v curl >/dev/null 2>&1; then
+      out="$(curl -fsS -m 10 -o /dev/null -w '%{http_code}' "$PING_URL" 2>&1)"
+      rc=$?
+    elif command -v wget >/dev/null 2>&1; then
+      out="$(wget -q -T 10 -O /dev/null "$PING_URL" 2>&1 && printf 'ok')"
+      rc=$?
+    else
+      out="neither curl nor wget is installed"
+      rc=127
+    fi
+    out="$(trim_output "$out")"
+    if [ "$rc" -eq 0 ]; then
+      log INFO "network heartbeat ok: ${PING_URL} (${out:-ok})"
+    else
+      log WARN "network heartbeat FAILED (exit $rc): ${PING_URL}${out:+ :: $out}"
+    fi
+  fi
+
+  if [ "$PING_GATEWAY" = "1" ]; then
+    gw="$(ip route show default 2>/dev/null | awk '/^default/ {print $3; exit}')"
+    if [ -z "$gw" ]; then
+      gw="$(route -n 2>/dev/null | awk '$1 == "0.0.0.0" {print $2; exit}')"
+    fi
+    if [ -z "$gw" ]; then
+      log WARN "gateway heartbeat skipped: no default gateway found"
+    elif ! command -v ping >/dev/null 2>&1; then
+      log WARN "gateway heartbeat skipped: ping is not installed"
+    elif command -v timeout >/dev/null 2>&1 && timeout 5 ping -c 1 "$gw" >/dev/null 2>&1; then
+      log INFO "gateway heartbeat ok: ping ${gw}"
+    elif ! command -v timeout >/dev/null 2>&1 && ping -c 1 "$gw" >/dev/null 2>&1; then
+      log INFO "gateway heartbeat ok: ping ${gw}"
+    else
+      log WARN "gateway heartbeat FAILED: ping ${gw}"
+    fi
+  fi
+  return 0
+}
+
+log INFO "startup: pid=$$ interval=${INTERVAL}s beats=${BEATS}/interval (every ${STEP}s) command='${HEARTBEAT_CMD}' ping_url='${PING_URL:-off}' ping_gateway=${PING_GATEWAY} log=${LOG_FILE}"
+
+# Beat immediately once, then on an absolute schedule. Sleeping STEP seconds
+# *after* each command would make the real period STEP + command-duration,
+# so a slow workload burst would slowly drift past a provider's idle
+# timeout. Instead, advance a deadline and sleep only the remaining time.
+# If one beat overruns its whole window (e.g. after a laptop/VM suspend),
+# resynchronise instead of firing a burst of catch-up beats.
+next_beat=$SECONDS
+while :; do
+  run_beat
+  run_network_beat
+
+  now=$SECONDS
+  next_beat=$((next_beat + STEP))
+  if [ "$now" -ge "$next_beat" ]; then
+    next_beat=$((now + STEP))
+  fi
+
+  sleep "$((next_beat - now))" &
+  wait "$!" 2>/dev/null || true
+done
