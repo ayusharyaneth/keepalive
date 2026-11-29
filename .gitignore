@@ -1,0 +1,25 @@
+# Build artifacts
+*.deb
+*.changes
+*.dsc
+.tar.gz
+
+# Installer state
+.local/bin/
+.local/state/keepalive/
+
+# Temporary files
+/tmp/workload-*
+
+# Editor swap files
+*.swp
+*.swo
+
+# Backup files
+*~
+
+# CI artifacts
+.github/workflows/ci.yml
+
+# Version
+VERSION

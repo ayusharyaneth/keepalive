@@ -1,0 +1,5 @@
+usr/bin/keepalive-heartbeat
+usr/bin/keepalive-workload
+usr/share/man/man1/keepalive.1.gz
+usr/share/man/man1/keepalive-heartbeat.1.gz
+usr/share/man/man1/keepalive-workload.1.gz

@@ -1,0 +1,5 @@
+keepalive (1.0.0) unstable; urgency=medium
+
+  * Initial release: keepalive VPS keep-alive heartbeat utility
+
+ -- Your Name <your.name@example.com>

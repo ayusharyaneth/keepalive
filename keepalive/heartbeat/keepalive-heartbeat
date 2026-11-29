@@ -94,7 +94,7 @@ esac
 if [ "$HEARTBEAT_CMD" = "workload" ]; then
   SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SELF_DIR=""
   for candidate in \
-    "${VKEEPALIVE_WORKLOAD_BIN:-}" \
+    "${KEEPALIVE_WORKLOAD_BIN:-}" \
     "${SELF_DIR:+${SELF_DIR}/keepalive-workload}" \
     "${HOME:+${HOME}/.local/bin/keepalive-workload}"
   do

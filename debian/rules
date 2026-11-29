@@ -1,0 +1,6 @@
+#!/usr/bin/make -f
+# debian/rules — debian packaging rules file for keepalive
+# Generated for keepalive version 1.0.0
+
+%:
+	dh $@

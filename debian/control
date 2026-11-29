@@ -1,0 +1,15 @@
+Source: keepalive
+Section: utils
+Priority: optional
+Maintainer: Your Name <your.name@example.com>
+Build-Depends: debhelper (>= 11)
+Standards-Compat: 4.1.0
+Standards-Version: 4.5.0
+
+Package: keepalive
+Architecture: all
+Description: VPS keep-alive heartbeat utility
+ Keeps a VPS from being suspended by generating periodic CPU and disk activity.
+ Runs detached in a named tmux session to survive SSH disconnections.
+ Configurable heartbeat interval, beats, and workload parameters.
+ Optional network activity via HTTP(S) ping or default gateway ping.

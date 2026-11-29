@@ -1,0 +1,117 @@
+.TH KEEPALIVE 1 "2026-11-29" "keepalive 1.0.0" "User Commands"
+.SH NAME
+keepalive - VPS keep-alive heartbeat utility
+.AD
+keepalive \- manage a VPS keep-alive heartbeat via tmux
+.KE
+.SH SYNOPSIS
+.B keepalive
+.B start
+.B stop
+.B restart
+.B status
+.B logs
+.B logs \-f
+.B logs \-n
+.B attach
+.B detach
+.B workload
+.B install
+.B uninstall
+.B uninstall \-\-purge
+.B version
+.B help
+.SH DESCRIPTION
+keepalive is a VPS keep-alive heartbeat utility that generates periodic
+CPU and disk activity to reduce the likelihood of an otherwise idle VPS
+being suspended by its hosting provider.
+.PP
+The utility runs in a detached tmux session, allowing it to survive SSH
+disconnections. Use the various commands to start, stop, restart, check
+status, view logs, attach/detach, run workloads, and manage the installation.
+.SH OPTIONS
+.SH "COMMANDS"
+.TP
+.B keepalive start
+Start the heartbeat in a detached tmux session. An immediate heartbeat
+is performed on startup, followed by scheduled beats according to the
+configured interval.
+.TP
+.B keepalive stop
+Stop the heartbeat. Idempotent: running twice has the same effect as running once.
+.TP
+.B keepalive restart
+Stop the heartbeat and then start a new one.
+.TP
+.B keepalive status
+Report the tmux session state, heartbeat process state, last recorded
+heartbeat, configured interval, number of beats, and current execution
+mode. Includes a disclaimer that a running local process does not prove
+provider-side suspension has been prevented.
+.TP
+.B keepalive logs
+Show recent heartbeat log output. Accepts \-f for follow mode and a
+custom line count as the first argument.
+.TP
+.B keepalive logs \-f
+Follow heartbeat logs in real-time.
+.TP
+.B keepalive logs N
+Show the last N log lines.
+.TP
+.B keepalive attach
+Attach to the dedicated tmux session. Detach with Ctrl-b d.
+.TP
+.B keepalive detach
+Detach from any attached tmux clients while keeping the session running.
+.TP
+.B keepalive workload
+Run one workload burst immediately for diagnostic purposes.
+.TP
+.B keepalive install
+Install the keepalive management CLI, heartbeat engine, and workload engine
+to ~/.local/bin/ and ~/.local/state/keepalive/.
+.TP
+.B keepalive uninstall
+Uninstall keepalive scripts. Preserves logs by default.
+.TP
+.B keepalive uninstall \-\-purge
+Also remove state data and logs.
+.TP
+.B keepalive version
+Show the keepalive version (1.0.0).
+.TP
+.B keepalive help
+Show this help message.
+.SH ENVIRONMENT VARIABLES
+.TP
+KEEPALIVE_INTERVAL \- Seconds per window (default: 600).
+.TP
+KEEPALIVE_BEATS \- Beats per window (default: 1).
+.TP
+KEEPALIVE_CMD \- Command per beat (default: workload).
+.TP
+KEEPALIVE_WORKLOAD_MB \- Megabytes per burst (default: 16, range: 1-512).
+.TP
+KEEPALIVE_WORKLOAD_SECONDS \- Minimum seconds per burst (default: 3, range: 0-60).
+.TP
+KEEPALIVE_PING_URL \- Optional HTTP(S) URL per beat.
+.TP
+KEEPALIVE_PING_GATEWAY \- Ping default gateway (default: 0).
+.TP
+KEEPALIVE_SESSION \- Tmux session name (default: keepalive).
+.TP
+KEEPALIVE_BIN_DIR \- Bin directory (default: ~/.local/bin).
+.TP
+KEEPALIVE_STATE_DIR \- State directory (default: ~/.local/state/keepalive).
+.SH "FILES"
+~/.local/bin/keepalive
+~/.local/bin/keepalive-heartbeat
+~/.local/bin/keepalive-workload
+~/.local/state/keepalive/heartbeat.log
+/usr/bin/keepalive-heartbeat (system-wide install)
+/usr/bin/keepalive-workload (system-wide install)
+.SH "BUGS"
+Does not guarantee VPS uptime or bypass hosting provider suspension policies.
+.SH "AUTHOR"
+Your Name <your.name@example.com>
