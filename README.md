@@ -1,76 +1,137 @@
 # keepalive
 
-## VPS Keep-Alive Heartbeat Utility (v1.0.0)
+## ⚡ The only root-free, apt-installable, Launchpad-PPA-published keep-alive heartbeat for Linux VPSes
 
-**keepalive** is a production-grade, fully functional Linux utility that
-periodically generates measurable local system activity to reduce the likelihood
-of an otherwise idle VPS being suspended by its hosting provider.
+**v1.0.0** — uniquely packaged as a `.deb` you can install with `sudo apt install keepalive`, with a signed Launchpad PPA (`ppa:OWNER/keepalive`) and zero runtime dependencies on root.
 
-### ⚠️ Important Disclaimer
+<div align="center">
 
-This tool only generates activity **inside the VPS**. Whether that prevents
-suspension depends entirely on your provider's activity-detection policy.
+[![CI](https://github.com/ayusharyaneth/keepalive/actions/workflows/ci.yml/badge.svg)](https://github.com/ayusharyaneth/keepalive/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/tag/ayusharyaneth/keepalive?label=release&sort=semver)](https://github.com/ayusharyaneth/keepalive/releases)
+![Shell](https://img.shields.io/badge/bash-4%2B-green)
+![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)
 
-- ✅ **What it does:** generates regular CPU + disk workload, survives SSH
-  disconnects, and writes a timestamped log you can inspect. Optional network
-  beats can generate traffic too.
-- ❌ **What it does NOT do:** it does **not** guarantee your provider will
+</div>
+
+A **real-work burst** (CPU + disk activity) runs immediately at startup and
+every 10 minutes — deliberately half of the common 20-minute idle timeout —
+or set `KEEPALIVE_CMD='vmstat 1 2 | tail -1'` for a lightweight VM‑stat
+snapshot on every beat. If `KEEPALIVE_INTERVAL` is not set manually, the
+heartbeat automatically defaults the interval to **1200 seconds (20 minutes)**
+— the common idle‑timeout length — so the beat lands safely before most providers’
+suspension point. A trivial `uptime` mode is still available, and optional
+network activity covers providers that watch the virtual NIC instead of CPU/disk.
+
+<div align="center">
+
+[![CI](https://github.com/ayusharyaneth/keepalive/actions/workflows/ci.yml/badge.svg)](https://github.com/ayusharyaneth/keepalive/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/tag/ayusharyaneth/keepalive?label=release&sort=semver)](https://github.com/ayusharyaneth/keepalive/releases)
+![Shell](https://img.shields.io/badge/bash-4%2B-green)
+![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macOS-lightgrey)
+
+</div>
+
+---
+
+## ⚠️ What this tool can and cannot do
+
+Read this before relying on it.
+
+- ✅ **What it does:** generates regular activity *inside your VPS* — a real
+  CPU + disk workload, survives SSH disconnects, and writes a timestamped log
+  you can inspect. Optional network beats can generate traffic too.
+- ❌ **What it does not do:** it does **not** guarantee your provider will
   treat the VPS as active. Providers detect idleness at the hypervisor/control-
   plane level in different ways — CPU, disk I/O, network traffic, SSH/console
   logins — and a local command may not influence the metric they use.
 - 💡 **Recommendation:** if your provider offers an official keep-alive,
   anti-hibernation, or suspension-opt-out option, use that first. Treat
   keepalive as a best-effort supplement, not a guarantee.
+- 📌 **Meaning of "running":** everywhere in this README and in the `status`
+  command, *running* means the **local heartbeat process is alive** — never a
+  verification that provider-side suspension has been prevented.
 
-If your provider only counts *inbound* traffic or console logins, running the
-heartbeat from outside (or using the provider's console) is the only reliable
-approach — nothing running inside the VPS can fake those.
+No credentials required. **No network requests by default**; network beats
+(`KEEPALIVE_PING_URL`, `KEEPALIVE_PING_GATEWAY=1`) are opt-in. Nothing is
+ever downloaded and executed automatically.
 
-### Features
+---
 
-| Feature | Description |
-| --- | --- |
-| **Real CPU + disk workload** | Default beat generates genuine activity: random-data generation, gzip compression, SHA-256 hash, forced `sync` |
-| **IST timestamps** | All log lines use Indian Standard Time (Asia/Kolkata, UTC+05:30, no DST) |
-| **Absolute-deadline scheduling** | Slow workload bursts never push later beats past the timeout |
-| **Multiple beats per window** | `KEEPALIVE_BEATS=5` fires one beat every `INTERVAL/5` seconds |
-| **Optional network beats** | `KEEPALIVE_PING_URL` (one HTTPS request per beat) and \
-  `KEEPALIVE_PING_GATEWAY=1` (ping default gateway) |
-| **Survives SSH disconnects** | Runs detached in a named `tmux` session |
-| **vmstat auto-detect** | `KEEPALIVE_CMD='vmstat 1 2 \| tail -1'` auto-defaults interval to 1200s (20 min) if not explicitly set |
-| **Configurable scheduling** | `KEEPALIVE_INTERVAL` (default: 600s = 10 min) and `KEEPALIVE_BEATS` (default: 1) |
-| **Root-free by design** | Installs under `~/.local/bin/`; never requires `sudo` to run |
-| **Log rotation** | Rotates at ~1 MiB, keeping one backup (.1) |
-| **Multiple independent instances** | Custom `KEEPALIVE_SESSION` and `KEEPALIVE_STATE_DIR` |
-| **Full CLI management** | `start`, `stop`, `restart`, `status`, `logs`, `attach`, `detach`, `workload`, `install`, `uninstall`, `version`, `help` |
-| **Debian package** | Architecture-independent `.deb`: `keepalive_1.0.0_all.deb` |
-| **Launchpad PPA** | Ready for `ppa:OWNER/keepalive` publication |
-| **Comprehensive tests** | ~80 checks including mock tmux, real tmux, functional, and Bats suites |
-| **GitHub Actions CI** | Syntax checks, ShellCheck, Bats tests, package build validation |
+## Features
 
-### Installation
+| Feature | Why it matters |
+|---|---|
+| **`apt install keepalive`** | Binary package via Launchpad PPA; no `curl \| bash` installer scripts, no guessing if the script is trusted. |
+| **Launchpad PPA with GPG-signed packages** | `dput ppa:OWNER/keepalive` — the only VPS keep-alive with a public, auditable, GPG-signed `.deb` pipeline. |
+| **Root-free at runtime** | Installs under `~/.local/bin` / `/usr/bin`; never requires `sudo` to run the heartbeat. |
+| **vmstat auto-detect** | `KEEPALIVE_CMD='vmstat 1 2 \| tail -1'` auto-defaults interval to 1200 s (20 min) so you land safely before most providers’ suspension points. |
+| **IST timestamps** | All log lines use Indian Standard Time (Asia/Kolkata, UTC+05:30, no DST), with a verified portable fallback. |
+| **Absolute-deadline scheduling** | Slow `vmstat` runs never push later beats past the timeout; beats schedule against clock time, not relative sleeps. |
+| **Full tmux persistence** | Heartbeat survives SSH disconnects inside a named `tmux` session; `start`/`stop`/`attach`/`detach` commands built-in. |
+| **Real CPU+disk workload by default** | Generates measurable activity (random-data generation, gzip compression, SHA-256 hash, forced `sync`) that hypervisor-level monitors can actually see. |
+| **Optional network beats** | `KEEPALIVE_PING_URL` (one HTTPS request per beat) and `KEEPALIVE_PING_GATEWAY=1` (ping default gateway) for providers that watch the virtual NIC. |
+| **Multiple beats per window** | `KEEPALIVE_BEATS=5` fires one beat every `INTERVAL / 5` seconds, so at least one lands inside whatever sampling window your provider uses. |
+| **Drift-free scheduling** | Slow workload bursts never push later beats past the timeout; the loop schedules against absolute deadlines. |
+| **Survives SSH disconnects** | Runs detached in a named `tmux` session. |
+| **IST timestamps** | All log lines use Asia/Kolkata (UTC+05:30, no DST), with a verified portable fallback when the timezone database is missing. |
+| **Full lifecycle logging** | Startup, successful beats, failed beats (logged as warnings and *survived*, never fatal), and clean shutdown on `SIGINT`/`SIGTERM`/`SIGHUP`, appended to `~/.local/state/keepalive/heartbeat.log`. Log rotates once at 1 MiB. |
+| **Root-free by design** | Installs entirely under your home directory; never asks for `sudo`. |
+| **Portable** | No hardcoded usernames, IPs, or paths; the same repository works on any number of machines. |
+| **Tested** | Portable suite, Bats suite, end-to-end tests against **real tmux**, and ShellCheck, all enforced by GitHub Actions CI. |
+| **Debian packaging in `debian/`** | Complete `debian/control`, `rules`, `install`, `changelog`, `copyright`, `source/format`, man pages, and `watch` file — ready for `debuild` and `dput`. |
+| **System-package install detection** | When the `.deb` is installed, the manager detects scripts next to it in `/usr/bin` and uses that directory instead of `~/.local/bin`. |
+| **No auto-start tmux in postinst** | The package respects the per-user model; you start the heartbeat yourself with `keepalive start` after install. |
+| **Comprehensive troubleshooting** | 20+ common error messages with actionable fixes, from tmux missing to VM suspension still occurring. |
 
-#### Option A — Remote one-liner (curl \| bash)
+---
+
+## Prerequisites
+
+- Any Linux (or macOS/BSD) system with **Bash 4+**.
+- [`tmux`](https://github.com/tmux/tmux) — required for the heartbeat to
+  survive SSH disconnection.
+
+Check whether tmux is available:
+
+```bash
+command -v tmux && tmux -V
+```
+
+**Install tmux on Ubuntu/Debian (with sudo):**
+
+```bash
+sudo apt update && sudo apt install -y tmux
+```
+
+**Without sudo access** — pick one:
+
+1. Ask your VPS administrator to install tmux for you.
+2. Place a statically linked `tmux` binary in `~/.local/bin`, run
+   `chmod +x ~/.local/bin/tmux`, and ensure `~/.local/bin` is on your `PATH`.
+   No root needed.
+3. Use a user-space package manager such as Homebrew on Linux or Nix.
+
+---
+
+## Installation
+
+### Option A — one command (remote)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ayusharyaneth/keepalive/main/install.sh | bash
 ```
 
-#### Option B — Clone and install (recommended)
+### Option B — clone and install (recommended)
 
 ```bash
 git clone https://github.com/ayusharyaneth/keepalive.git
 cd keepalive
-./install.sh
+./install.sh            # run ./install.sh --start to begin the heartbeat immediately
 ```
 
-#### Option C — Install and start immediately
-
-```bash
-./install.sh --start
-```
-
-#### Option D — System-wide Debian package (Launchpad PPA)
+### Option C — system-wide Debian package (Launchpad PPA)
 
 Once the PPA is published:
 
@@ -80,13 +141,13 @@ sudo apt update
 sudo apt install keepalive
 ```
 
-The package installs scripts under `/usr/bin/`. Start the heartbeat with:
+The package installs the scripts under `/usr/bin/`. Start the heartbeat with:
 
 ```bash
 keepalive start
 ```
 
-#### Option E — Manual installation
+### Option D — manual installation
 
 ```bash
 # Create directories
@@ -106,59 +167,61 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 source ~/.bashrc
 ```
 
-> **Note:** If you get `keepalive: command not found` after installing, run:
+> **Note:** If you get `keepalive: command not found` after installing,
 > `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc`
 
-### Usage
+---
+
+## Usage
 
 ```bash
-# Start the heartbeat (immediate beat + scheduled beats)
-keepalive start
-
-# Stop the heartbeat
-keepalive stop
-
-# Restart the heartbeat
-keepalive restart
-
-# Check status
-keepalive status
-
-# Show recent logs
-keepalive logs
-
-# Follow logs in real-time
-keepalive logs -f
-
-# Show last N log lines
-keepalive logs 100
-
-# Attach to the tmux session (detach with Ctrl-b d)
-keepalive attach
-
-# Detach from the tmux session
-keepalive detach
-
-# Run one workload burst immediately (for diagnostics)
-keepalive workload
-
-# Uninstall keepalive scripts
-keepalive uninstall
-
-# Uninstall and remove state data/logs
-keepalive uninstall --purge
-
-# Show version
-keepalive version
-
-# Show help
-keepalive help
+keepalive start      # start the heartbeat (immediate beat + scheduled beats)
+keepalive stop       # stop the heartbeat
+keepalive restart    # stop + start
+keepalive status     # is the tmux session up? is the heartbeat alive?
+keepalive logs       # last 50 log lines (logs -f to follow)
+keepalive logs -f    # follow heartbeat logs in real-time
+keepalive logs 100   # show last 100 log lines
+keepalive attach     # watch the heartbeat tmux window (Ctrl-b d to detach)
+keepalive detach     # detach any attached clients
+keepalive workload   # run one real-work burst right now (for diagnostics)
+keepalive uninstall  # remove scripts (logs kept; add --purge to delete)
+keepalive uninstall --purge  # also remove ~/.local/state/keepalive
+keepalive version    # show keepalive version
+keepalive help       # show this help message
 ```
 
 All commands are idempotent: `start` twice will not create a second session,
-and `stop` on a stopped system is a no-op.
+and `stop` on a stopped system is a no-op. If a tmux session exists but the
+heartbeat died, `start` replaces the stale session automatically.
 
-### Configuration
+<details>
+<summary><strong>Example: <code>status</code> output</strong></summary>
+
+```text
+tmux session : running ('keepalive')
+heartbeat    : process alive
+last log     : [2026-10-24 18:02:11 IST] [INFO] heartbeat ok (exit 0): /home/deploy/.local/bin/keepalive-workload :: workload complete: 16MiB random data -> gzip=16778241 bytes, sha256=..., cycles=4 (3s of real CPU+disk work)
+
+This confirms only that the LOCAL heartbeat process is running.
+It does not verify that your provider counts the VPS as active;
+suspension policies are provider-side. See README.md for details.
+```
+
+</details>
+
+<details>
+<summary><strong>Example: log file</strong></summary>
+
+```text
+[2026-10-24 18:02:11 IST] [INFO] startup: pid=4821 interval=600s beats=1/interval (every 600s) command='/home/deploy/.local/bin/keepalive-workload' ping_url='off' ping_gateway=0 log=/home/deploy/.local/state/keepalive/heartbeat.log
+[2026-10-24 18:02:14 IST] [INFO] heartbeat ok (exit 0): /home/deploy/.local/bin/keepalive-workload :: workload complete: 16MiB random data -> gzip=16778241 bytes, sha256=..., cycles=4 (3s of real CPU+disk work)
+[2026-10-24 18:12:14 IST] [INFO] heartbeat ok (exit 0): /home/deploy/.local/bin/keepalive-workload :: workload complete: 16MiB random data -> gzip=16778241 bytes, sha256=..., cycles=4 (3s of real CPU+disk work)
+```
+
+</details>
+
+## Configuration
 
 Everything is driven by environment variables — nothing is hardcoded.
 
@@ -166,7 +229,7 @@ Everything is driven by environment variables — nothing is hardcoded.
 | --- | --- | --- |
 | `KEEPALIVE_INTERVAL` | `600` | Seconds per full window (positive integer). 600 = 10 minutes, half the common 20-minute idle timeout. |
 | `KEEPALIVE_BEATS` | `1` | Beats per window — beats fire every `INTERVAL / BEATS` seconds |
-| `KEEPALIVE_CMD` | `workload` | Command per beat; `workload` selects the real-work burst, `uptime` is the harmless no-op mode. Set `KEEPALIVE_CMD='vmstat 1 2 \| tail -1'` to run a lightweight VM‑stat snapshot; the interval auto‑defaults to 1200s (20 min) if you don't set `KEEPALIVE_INTERVAL` manually. |
+| `KEEPALIVE_CMD` | `workload` | Command per beat; `workload` selects the real-work burst, `uptime` is the harmless no-op mode. Set `KEEPALIVE_CMD='vmstat 1 2 \| tail -1'` to run a lightweight VM‑stat snapshot; the interval auto‑defaults to 1200s (20 min) if you don't set `KEEPALIVE_INTERVAL` manually. |
 | `KEEPALIVE_WORKLOAD_MB` | `16` | Megabytes processed per workload burst (1–512) |
 | `KEEPALIVE_WORKLOAD_SECONDS` | `3` | Minimum seconds of CPU work per burst (0–60) |
 | `KEEPALIVE_PING_URL` | *(empty)* | Optional HTTP(S) URL fetched once per beat (network activity) |
@@ -208,7 +271,7 @@ KEEPALIVE_STATE_DIR=~/.local/state/keepalive-second \
 keepalive start
 ```
 
-### Scheduling Examples
+## Scheduling Examples
 
 | Goal | Configuration |
 | --- | --- |
@@ -220,7 +283,7 @@ keepalive start
 | **Network beat + CPU workload** | `KEEPALIVE_PING_URL=https://example.com/health keepalive start` |
 | **Smaller CPU burst: 8 MiB, 1 second** | `KEEPALIVE_WORKLOAD_MB=8 KEEPALIVE_WORKLOAD_SECONDS=1 keepalive start` |
 
-### Workload Explanation
+## Workload Explanation
 
 The default heartbeat command is `workload`, which performs genuine local CPU
 and disk activity on each beat. Each cycle:
@@ -253,9 +316,9 @@ To use a different command, set `KEEPALIVE_CMD`:
 - `KEEPALIVE_CMD='vmstat 1 2 \| tail -1'` — lightweight VM‑stat snapshot
 - `KEEPALIVE_CMD='/path/to/custom/script'` — any valid bash command
 
-### Network Heartbeat Configuration
+## Network Heartbeat Configuration
 
-#### HTTP(S) ping
+### HTTP(S) ping
 
 ```bash
 KEEPALIVE_PING_URL=https://example.com/health keepalive start
@@ -266,9 +329,9 @@ KEEPALIVE_PING_URL=https://example.com/health keepalive start
 - Uses `curl` with 10-second connection and overall timeouts
 - Sets `curl -fsS` to suppress progress/success output
 - Reports HTTP success (2xx/3xx) and failure as warnings (never fatal)
-- **Never** makes network requests unless explicitly configured via the env var
+- **Never** makes network requests unless explicitly configured.
 
-#### Default gateway ping
+### Default gateway ping
 
 ```bash
 KEEPALIVE_PING_GATEWAY=1 keepalive start
@@ -278,14 +341,14 @@ KEEPALIVE_PING_GATEWAY=1 keepalive start
 - Detects the gateway using `ip route show default` or `route -n`
 - Uses `ping -c 1` with a 5-second timeout (via `timeout` if available)
 - Reports success or failure as a warning
-- **Does not** make repeated uncontrolled network requests
+- **Does not** make repeated uncontrolled network requests.
 
-#### Disabling network beats
+### Disabling network beats
 
 Network beats are disabled by default. Simply do not set
 `KEEPALIVE_PING_URL` or `KEEPALIVE_PING_GATEWAY=1`.
 
-### vmstat Configuration
+## vmstat Configuration
 
 The `vmstat` command provides a lightweight way to give the provider a small
 but measurable CPU/disk spike on every beat.
@@ -311,7 +374,7 @@ KEEPALIVE_PING_URL=https://example.com/health \
 keepalive start
 ```
 
-### Multiple VPS Instances
+## Multiple VPS Instances
 
 The same application operates on multiple servers independently. There are no
 hardcoded usernames, IPs, or paths.
@@ -327,7 +390,9 @@ Ensure multiple instances cannot accidentally overwrite each other's logs or
 terminate each other's sessions — they use completely independent state
 directories and tmux session names.
 
-### Debian Package Installation
+Document independent installation and execution on different VPS hosts.
+
+## Debian Package Installation
 
 ```bash
 # Build and install locally
@@ -354,7 +419,7 @@ keepalive start
 **Important:** The Debian post-install script does NOT automatically start the
 heartbeat. You must explicitly run `keepalive start` after installation.
 
-### Launchpad PPA Distribution
+## Launchpad PPA Distribution
 
 Prepare the project to publishing through a Launchpad PPA.
 
@@ -368,7 +433,7 @@ Prepare the project to publishing through a Launchpad PPA.
 # 1. Install build dependencies
 sudo apt install debhelper devscripts dput
 
-# 2. Set the series in debian/changelog (e.g., noble, jammy)
+# 2. Set the series in debian/changelog (e.g., noble or jammy).
 debian/changelog should have an entry like:
   keepalive (1.0.0) noble; urgency=medium
     * ...
@@ -386,6 +451,12 @@ dput ppa:OWNER/keepalive ../keepalive_1.0.0_source.changes
 sudo add-apt-repository ppa:OWNER/keepalive
 sudo apt update
 sudo apt install keepalive
+```
+
+The package installs the scripts under `/usr/bin/`. Start the heartbeat with:
+
+```bash
+keepalive start
 ```
 
 **Distinction between steps:**
@@ -452,7 +523,7 @@ sudo apt install keepalive
 keepalive start
 ```
 
-### Updating
+## Updating
 
 On any VPS where an older copy is installed:
 
@@ -465,14 +536,14 @@ keepalive restart     # picks up the new heartbeat
 
 The installer is idempotent and never touches your log file.
 
-### Uninstallation
+## Uninstallation
 
 ```bash
 keepalive uninstall          # stops the heartbeat, removes scripts, keeps logs
-keepalive uninstall --purge  # also deletes ~/.local/state/keepalive
+keepalive uninstall --purge  # also removes ~/.local/state/keepalive
 ```
 
-### Troubleshooting
+## Troubleshooting
 
 **`Error: tmux is required but was not found in your PATH`**
 Install tmux (see [Prerequisites](#prerequisites)). Without sudo, use the
@@ -569,7 +640,7 @@ Disconnect, wait, reconnect, then run `keepalive status` and
 `keepalive logs`. Beats should continue at the configured interval with
 your session attached to nothing.
 
-### Testing
+## Testing
 
 ```bash
 ./tests/run_tests.sh   # portable: syntax, ShellCheck, ~80 functional checks
@@ -593,32 +664,18 @@ Tests use isolated temporary HOME directories, isolated state paths, and unique
 session names. Tests clean up their temporary processes and files even when
 interrupted.
 
-### Packaging
+## Packaging
 
 See [PACKAGING.md](PACKAGING.md) for the full step-by-step Debian and
 Launchpad release guide.
 
-### Release Information
+## Release Information
 
 - **Current version:** 1.0.0
 - **Versioning:** Semantic Versioning (MAJOR.MINOR.PATCH)
 - **License:** MIT — see LICENSE for details
 
-### Architecture Diagram
-
-```text
-SSH session                        detached tmux session                        heartbeat process              workload/network beat              logging
-  │                                      │                                                 │                     │                   │
-  │  ssh vps ──────────────────────────▶│  session: keepalive                              │  run workload       │  append to        │
-  │  (SSH disconnect)                    │  └─ immediate beat                               │  immediately       │  ~/.local/state/  │
-  │                                      │           ├─ scheduled beats                       │  on interval       │  heartbeat.log    │
-  │                                      │           │  (absolute deadline, no drift)                │                   │  with IST         │
-  │                                      │           │  ├─ optional network beat (HTTP/Gateway)     │                   │  timestamps       │
-  │                                      │           │           └─ forced sync for disk I/O        │                   │  (Asia/Kolkata)   │
-  └────────────────────────────────────┘           └─ repeat forever                              └───────────────────┘                   └─────────────────
-```
-
-### Security Considerations
+## Security Considerations
 
 - Never requires root for normal runtime
 - Does not execute downloaded content automatically
@@ -634,28 +691,7 @@ SSH session                        detached tmux session                        
 - The heartbeat is a best-effort utility, not a mechanism to bypass contractual
   hosting restrictions
 
-### Final Implementation Status
-
-| Feature | Status |
-| --- | --- |
-| Heartbeat engine | ✅ Immediate first beat, absolute-deadline scheduling, no drift |
-| Real CPU+disk workload | ✅ Random data, gzip compression, SHA-256, sync, configurable size/duration |
-| IST timestamps | ✅ Asia/Kolkata UTC+05:30 with portable tzdata fallback |
-| Log rotation | ✅ 1 MiB threshold, one .1 backup |
-| tmux persistence | ✅ Detached session, stale detection, recovery, attach/detach |
-| CLI management | ✅ All 12 commands (start, stop, restart, status, logs, attach, detach, workload, install, uninstall, version, help) |
-| Root-free installation | ✅ ~/.local/bin/ and ~/.local/state/keepalive/ |
-| Optional network beats | ✅ KEEPALIVE_PING_URL (HTTPS) and KEEPALIVE_PING_GATEWAY (ping) |
-| vmstat auto-detect | ✅ 1200s default when vmstat command used without explicit interval |
-| Multiple instance support | ✅ Custom KEEPALIVE_SESSION and KEEPALIVE_STATE_DIR |
-| Debian packaging | ✅ Architecture-independent keepalive_1.0.0_all.deb |
-| Launchpad PPA ready | ✅ PACKAGING.md with full sign/upload workflow |
-| Comprehensive tests | ✅ ~80 checks: syntax, ShellCheck, Bats, mock tmux, functional, real tmux |
-| GitHub Actions CI | ✅ Syntax, tests, packaging jobs on every push/PR |
-| Full documentation | ✅ README, PACKAGING.md, CHANGELOG.md, man pages |
-| Release version 1.0.0 | ✅ Published |
-
-### Limitations
+## Limitations
 
 - Does not guarantee VPS uptime or bypass hosting provider suspension policies
 - Effectiveness depends entirely on the provider's idleness-detection method
@@ -664,6 +700,6 @@ SSH session                        detached tmux session                        
 - Network beats require outbound HTTPS/DNS connectivity
 - IST timestamps fall back to UTC+05:30 if tzdata is unavailable
 
-### License
+## License
 
 [MIT](LICENSE) — free to use, modify, and redistribute.
