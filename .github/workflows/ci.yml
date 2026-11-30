@@ -1,0 +1,60 @@
+name: keepalive CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  TERM: "dumb"
+
+jobs:
+  syntax:
+    name: Bash Syntax & ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+
+      - name: Validate Bash syntax and ShellCheck
+        run: |
+          set -euo pipefail
+          scripts=(
+            keepalive/keepalive
+            keepalive/lib/keepalive-common.sh
+            keepalive/heartbeat/keepalive-heartbeat
+            keepalive/workload/keepalive-workload
+            install.sh
+            tests/run_tests.sh
+          )
+          for file in "${scripts[@]}"; do
+            echo "Checking $file"
+            bash -n "$file"
+            shellcheck -x -f gcc "$file"
+          done
+
+  tests:
+    name: Run Test Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: syntax
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck tmux coreutils gzip
+
+      - name: Run test suite
+        run: |
+          chmod +x ./tests/run_tests.sh keepalive/keepalive keepalive/heartbeat/keepalive-heartbeat keepalive/workload/keepalive-workload install.sh
+          ./tests/run_tests.sh

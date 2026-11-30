@@ -1,0 +1,28 @@
+# Keepalive configuration file
+# Copy to ~/.config/keepalive/keepalive.conf (user) or /etc/keepalive/keepalive.conf (system).
+# Explicit environment variables always take precedence over values in this file.
+
+# Seconds per heartbeat window (default: 600, or 1200 when KEEPALIVE_CMD uses vmstat)
+# KEEPALIVE_INTERVAL=600
+
+# Number of beats per window (default: 1)
+# KEEPALIVE_BEATS=1
+
+# Command to run on each beat: "workload" (default) or a trusted shell command
+# KEEPALIVE_CMD=workload
+
+# Maximum seconds before a beat command is terminated (default: 120)
+# KEEPALIVE_CMD_TIMEOUT=120
+
+# Bounded workload size (1-512 MiB) and minimum burst duration (0-60 seconds)
+# KEEPALIVE_WORKLOAD_MB=16
+# KEEPALIVE_WORKLOAD_SECONDS=3
+
+# Optional network activity (disabled by default)
+# KEEPALIVE_PING_URL=
+# KEEPALIVE_PING_GATEWAY=0
+
+# tmux session name and logging
+# KEEPALIVE_SESSION=keepalive
+# KEEPALIVE_LOG_LEVEL=INFO
+# KEEPALIVE_LOG_MAX_BYTES=1048576

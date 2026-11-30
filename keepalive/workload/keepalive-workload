@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# keepalive-workload — bounded CPU + disk workload burst
+#
+# Performs genuine, bounded system activity:
+#   1. Generate KEEPALIVE_WORKLOAD_MB MiB of random data in state dir.
+#   2. Compress with gzip and compute SHA-256 digest.
+#   3. Flush file writes to disk.
+#   4. Repeat until KEEPALIVE_WORKLOAD_SECONDS has elapsed (minimum 1 cycle).
+#   5. Clean up temporary files on exit or signal.
+#
+# Environment variables:
+#   KEEPALIVE_WORKLOAD_MB      - MiB per burst (default: 16, range: 1-512)
+#   KEEPALIVE_WORKLOAD_SECONDS - minimum seconds per burst (default: 3, range: 0-60)
+#   KEEPALIVE_STATE_DIR        - state directory for temp workspace
+
+set -u
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)" || SELF_DIR=""
+
+keepalive_find_common() {
+  local c
+  for c in \
+    "${KEEPALIVE_LIB_DIR:+${KEEPALIVE_LIB_DIR}/keepalive-common.sh}" \
+    "${SELF_DIR:+${SELF_DIR}/../lib/keepalive-common.sh}" \
+    "${HOME:+${HOME}/.local/lib/keepalive/keepalive-common.sh}" \
+    "/usr/lib/keepalive/keepalive-common.sh"
+  do
+    if [ -n "$c" ] && [ -r "$c" ]; then
+      printf '%s' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+COMMON_LIB="$(keepalive_find_common)" || {
+  printf 'keepalive-workload: cannot locate keepalive-common.sh\n' >&2
+  exit 1
+}
+# shellcheck disable=SC1090
+. "$COMMON_LIB"
+
+keepalive_load_config
+keepalive_validate_int "KEEPALIVE_WORKLOAD_MB" "$KEEPALIVE_WORKLOAD_MB" 1 512 || exit 1
+keepalive_validate_int "KEEPALIVE_WORKLOAD_SECONDS" "$KEEPALIVE_WORKLOAD_SECONDS" 0 60 || exit 1
+
+# Verify required tools before allocating temporary files.
+for tool in dd gzip sha256sum; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf 'keepalive-workload: %s is required but was not found\n' "$tool" >&2
+    exit 1
+  fi
+done
+
+if ! mkdir -p "$KEEPALIVE_STATE_DIR" 2>/dev/null; then
+  printf 'keepalive-workload: cannot create state directory: %s\n' "$KEEPALIVE_STATE_DIR" >&2
+  exit 1
+fi
+if [ ! -w "$KEEPALIVE_STATE_DIR" ]; then
+  printf 'keepalive-workload: state directory is not writable: %s\n' "$KEEPALIVE_STATE_DIR" >&2
+  exit 1
+fi
+
+WORKLOAD_TMPDIR="$(mktemp -d "${KEEPALIVE_STATE_DIR}/workload-XXXXXX")" || {
+  printf 'keepalive-workload: failed to create temporary directory in %s\n' "$KEEPALIVE_STATE_DIR" >&2
+  exit 1
+}
+chmod 700 "$WORKLOAD_TMPDIR" 2>/dev/null || true
+trap 'rm -rf "$WORKLOAD_TMPDIR"' EXIT INT TERM
+
+RANDOM_FILE="${WORKLOAD_TMPDIR}/random_data"
+COMPRESSED_FILE="${WORKLOAD_TMPDIR}/compressed.gz"
+
+dd if=/dev/urandom of="$RANDOM_FILE" bs=1048576 count="$KEEPALIVE_WORKLOAD_MB" 2>/dev/null || {
+  printf 'keepalive-workload: failed to generate %s MiB of random data\n' "$KEEPALIVE_WORKLOAD_MB" >&2
+  exit 1
+}
+
+START_TIME=$SECONDS
+CYCLES=0
+HASH=""
+
+while :; do
+  gzip -c "$RANDOM_FILE" >"$COMPRESSED_FILE" || {
+    printf 'keepalive-workload: gzip compression failed\n' >&2
+    exit 1
+  }
+
+  HASH="$(sha256sum "$COMPRESSED_FILE" | awk '{print $1}')"
+
+  # Prefer file-scoped sync when supported; fall back to global sync.
+  if ! sync "$COMPRESSED_FILE" 2>/dev/null; then
+    sync 2>/dev/null || true
+  fi
+
+  CYCLES=$((CYCLES + 1))
+  if [ "$((SECONDS - START_TIME))" -ge "$KEEPALIVE_WORKLOAD_SECONDS" ]; then
+    break
+  fi
+done
+
+DURATION=$((SECONDS - START_TIME))
+OUTPUT_SIZE="$(wc -c <"$COMPRESSED_FILE" | tr -d '[:space:]')"
+
+printf 'workload complete:\n  %dMiB random data\n  gzip=%s bytes\n  sha256=%s\n  cycles=%d\n  duration=%d seconds\n' \
+  "$KEEPALIVE_WORKLOAD_MB" "$OUTPUT_SIZE" "$HASH" "$CYCLES" "$DURATION"
+
+exit 0

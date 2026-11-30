@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+keepalive/keepalive text eol=lf
+keepalive/lib/keepalive-common.sh text eol=lf
+keepalive/heartbeat/keepalive-heartbeat text eol=lf
+keepalive/workload/keepalive-workload text eol=lf
