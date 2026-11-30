@@ -185,4 +185,4 @@ keepalive service status
 
 ## 📄 License
 
-[MIT](LICENSE) — Ayush (`ayusharyaneth@gmail.com`)
+[MIT](LICENSE) — Ayush
